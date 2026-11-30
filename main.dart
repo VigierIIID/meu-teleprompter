@@ -17,7 +17,7 @@ class MeuApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'Leitor com Gravação',
+      title: 'Meu Teleprompter',
       theme: ThemeData.dark(),
       home: TelaPrincipal(cameras: cameras),
       debugShowCheckedModeBanner: false,
@@ -44,6 +44,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   double _tamanhoFonte = 30.0;
   bool _mostrarLeitura = false;
   final ScrollController _scroll = ScrollController();
+  Timer? _timerRolagem;
 
   @override
   void initState() {
@@ -52,30 +53,37 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   }
 
   Future<void> _inicializarCamera() async {
-    await [Permission.camera, Permission.microphone].request();
-    
-    final camEscolhida = _usarCameraFrontal
-        ? widget.cameras.firstWhere(
-            (c) => c.lensDirection == CameraLensDirection.front,
-            orElse: () => widget.cameras.first,
-          )
-        : widget.cameras.firstWhere(
-            (c) => c.lensDirection == CameraLensDirection.back,
-            orElse: () => widget.cameras.first,
-          );
+    try {
+      await [Permission.camera, Permission.microphone].request();
+      
+      final camEscolhida = _usarCameraFrontal
+          ? widget.cameras.firstWhere(
+              (c) => c.lensDirection == CameraLensDirection.front,
+              orElse: () => widget.cameras.first,
+            )
+          : widget.cameras.firstWhere(
+              (c) => c.lensDirection == CameraLensDirection.back,
+              orElse: () => widget.cameras.first,
+            );
 
-    _controladorCamera = CameraController(
-      camEscolhida,
-      ResolutionPreset.high,
-      enableAudio: true,
-    );
+      _controladorCamera = CameraController(
+        camEscolhida,
+        ResolutionPreset.high,
+        enableAudio: true,
+      );
 
-    await _controladorCamera!.initialize();
-    if (mounted) setState(() => _cameraPronta = true);
+      await _controladorCamera!.initialize();
+      if (mounted) setState(() => _cameraPronta = true);
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Erro ao iniciar câmera: $e')),
+        );
+      }
+    }
   }
 
   void _trocarCamera() {
-    _usarCameraFrontal = !_usarCameraFrontal;
     _controladorCamera?.dispose();
     _inicializarCamera();
   }
@@ -98,6 +106,27 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
     }
   }
 
+  void _iniciarRolagem() {
+    _timerRolagem?.cancel();
+    _timerRolagem = Timer.periodic(
+      Duration(milliseconds: (100 ~/ _velocidade).round()),
+      (_) {
+        if (_scroll.hasClients && mounted && _mostrarLeitura) {
+          final novaPosicao = _scroll.offset + _velocidade;
+          if (novaPosicao >= _scroll.position.maxScrollExtent) {
+            _scroll.jumpTo(0);
+          } else {
+            _scroll.jumpTo(novaPosicao);
+          }
+        }
+      },
+    );
+  }
+
+  void _pararRolagem() {
+    _timerRolagem?.cancel();
+  }
+
   void _iniciarLeitura() {
     if (_controladorTexto.text.trim().isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -106,25 +135,17 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
       return;
     }
     setState(() => _mostrarLeitura = true);
-    _rolarTexto();
-  }
-
-  Future<void> _rolarTexto() async {
-    while (_mostrarLeitura && _scroll.hasClients) {
-      await Future.delayed(const Duration(milliseconds: 50));
-      _scroll.jumpTo(_scroll.offset + _velocidade);
-      if (_scroll.offset >= _scroll.position.maxScrollExtent) {
-        _scroll.jumpTo(0);
-      }
-    }
+    _iniciarRolagem();
   }
 
   void _pararLeitura() {
+    _pararRolagem();
     setState(() => _mostrarLeitura = false);
   }
 
   @override
   void dispose() {
+    _timerRolagem?.cancel();
     _controladorCamera?.dispose();
     _scroll.dispose();
     super.dispose();
@@ -134,7 +155,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   Widget build(BuildContext context) {
     if (!_mostrarLeitura) {
       return Scaffold(
-        appBar: AppBar(title: const Text('📜 Leitor com Gravação')),
+        appBar: AppBar(title: const Text('📜 Meu Teleprompter')),
         body: SingleChildScrollView(
           padding: const EdgeInsets.all(20),
           child: Column(
@@ -186,12 +207,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
       );
     }
 
-    // 🎥 Tela de Leitura + Câmera
     return Scaffold(
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          // CÂMERA — Fundo, ocupa toda a tela
           if (_cameraPronta && _controladorCamera != null)
             Positioned.fill(
               child: Transform.scale(
@@ -200,7 +219,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
               ),
             ),
           
-          // FAIXA ESCURA COM TEXTO — embaixo, não sobrepõe a câmera no vídeo
           Positioned(
             bottom: 100,
             left: 0,
@@ -224,7 +242,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
             ),
           ),
           
-          // BOTÕES DE CONTROLE
           Positioned(
             bottom: 30,
             left: 0,
@@ -255,7 +272,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
             ),
           ),
           
-          // INDICADOR DE GRAVAÇÃO
           if (_gravando)
             Positioned(
               top: 40,
