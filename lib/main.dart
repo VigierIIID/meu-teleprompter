@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -51,6 +52,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   final ScrollController _scroll = ScrollController();
   Timer? _timerRolagem;
 
+  // Controle do prompter
+  bool _rolando = false; // true = texto passando, false = pausado
+  bool _tocando = false; // true = dedo na tela (segura a rolagem)
+
   @override
   void initState() {
     super.initState();
@@ -63,6 +68,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
       SnackBar(content: Text(texto)),
     );
   }
+
+  // ---------------------------------------------------------------- CÂMERA
 
   Future<void> _inicializarCamera() async {
     try {
@@ -142,25 +149,79 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
     }
   }
 
-  void _iniciarRolagem() {
+  // --------------------------------------------------------------- PROMPTER
+
+  void _iniciarTimer() {
     _timerRolagem?.cancel();
     _timerRolagem = Timer.periodic(
       const Duration(milliseconds: 50),
       (_) {
-        if (_scroll.hasClients && mounted && _mostrarLeitura) {
-          final novaPosicao = _scroll.offset + _velocidade;
-          if (novaPosicao >= _scroll.position.maxScrollExtent) {
-            _scroll.jumpTo(0);
-          } else {
-            _scroll.jumpTo(novaPosicao);
-          }
+        if (!mounted || !_mostrarLeitura || !_rolando || _tocando) return;
+        if (!_scroll.hasClients) return;
+
+        final maximo = _scroll.position.maxScrollExtent;
+        final novaPosicao = _scroll.offset + _velocidade;
+
+        if (novaPosicao >= maximo) {
+          // Chegou no fim: para (não volta ao início sozinho).
+          _scroll.jumpTo(maximo);
+          setState(() => _rolando = false);
+        } else {
+          _scroll.jumpTo(novaPosicao);
         }
       },
     );
   }
 
-  void _pararRolagem() {
-    _timerRolagem?.cancel();
+  void _alternarPausa() {
+    // Se estiver no fim e apertar play, recomeça do início.
+    if (!_rolando && _scroll.hasClients) {
+      final noFim =
+          _scroll.offset >= _scroll.position.maxScrollExtent - 1;
+      if (noFim) _scroll.jumpTo(0);
+    }
+    setState(() => _rolando = !_rolando);
+  }
+
+  // Quanto pular ao voltar/avançar: cerca de 3 linhas de texto.
+  double get _passoPulo => _tamanhoFonte * 1.7 * 3;
+
+  void _voltarTexto() {
+    if (!_scroll.hasClients) return;
+    final alvo = math.max(0.0, _scroll.offset - _passoPulo);
+    _scroll.animateTo(
+      alvo,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _avancarTexto() {
+    if (!_scroll.hasClients) return;
+    final alvo = math.min(
+      _scroll.position.maxScrollExtent,
+      _scroll.offset + _passoPulo,
+    );
+    _scroll.animateTo(
+      alvo,
+      duration: const Duration(milliseconds: 300),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _irParaInicio() {
+    if (!_scroll.hasClients) return;
+    _scroll.animateTo(
+      0,
+      duration: const Duration(milliseconds: 400),
+      curve: Curves.easeOut,
+    );
+  }
+
+  void _mudarVelocidade(double delta) {
+    setState(() {
+      _velocidade = (_velocidade + delta).clamp(0.5, 6.0).toDouble();
+    });
   }
 
   void _iniciarLeitura() {
@@ -168,13 +229,23 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
       _mostrarMensagem('Digite seu texto primeiro!');
       return;
     }
-    setState(() => _mostrarLeitura = true);
-    _iniciarRolagem();
+    setState(() {
+      _mostrarLeitura = true;
+      _rolando = true;
+    });
+    // Garante que o texto comece do topo.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (_scroll.hasClients) _scroll.jumpTo(0);
+    });
+    _iniciarTimer();
   }
 
   void _pararLeitura() {
-    _pararRolagem();
-    setState(() => _mostrarLeitura = false);
+    _timerRolagem?.cancel();
+    setState(() {
+      _rolando = false;
+      _mostrarLeitura = false;
+    });
   }
 
   @override
@@ -184,6 +255,78 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
     _controladorTexto.dispose();
     _scroll.dispose();
     super.dispose();
+  }
+
+  // ------------------------------------------------------------------- UI
+
+  Widget _botaoControle({
+    required IconData icone,
+    required VoidCallback onPressed,
+    String? dica,
+    double tamanho = 28,
+    Color cor = Colors.white,
+  }) {
+    return IconButton(
+      icon: Icon(icone, color: cor, size: tamanho),
+      onPressed: onPressed,
+      tooltip: dica,
+      visualDensity: VisualDensity.compact,
+      padding: const EdgeInsets.all(6),
+      constraints: const BoxConstraints(minWidth: 40, minHeight: 40),
+    );
+  }
+
+  Widget _barraControlesPrompter() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+      decoration: const BoxDecoration(
+        color: Color.fromRGBO(0, 0, 0, 0.55),
+        border: Border(top: BorderSide(color: Colors.white24)),
+      ),
+      child: Row(
+        mainAxisAlignment: MainAxisAlignment.spaceEvenly,
+        children: [
+          _botaoControle(
+            icone: Icons.skip_previous,
+            dica: 'Início do texto',
+            onPressed: _irParaInicio,
+          ),
+          _botaoControle(
+            icone: Icons.fast_rewind,
+            dica: 'Voltar um trecho',
+            onPressed: _voltarTexto,
+          ),
+          _botaoControle(
+            icone: _rolando ? Icons.pause_circle_filled : Icons.play_circle_fill,
+            dica: _rolando ? 'Pausar texto' : 'Continuar texto',
+            tamanho: 44,
+            cor: _rolando ? Colors.orangeAccent : Colors.greenAccent,
+            onPressed: _alternarPausa,
+          ),
+          _botaoControle(
+            icone: Icons.fast_forward,
+            dica: 'Avançar um trecho',
+            onPressed: _avancarTexto,
+          ),
+          _botaoControle(
+            icone: Icons.remove_circle_outline,
+            dica: 'Mais devagar',
+            tamanho: 24,
+            onPressed: () => _mudarVelocidade(-0.5),
+          ),
+          Text(
+            _velocidade.toStringAsFixed(1),
+            style: const TextStyle(color: Colors.white, fontSize: 14),
+          ),
+          _botaoControle(
+            icone: Icons.add_circle_outline,
+            dica: 'Mais rápido',
+            tamanho: 24,
+            onPressed: () => _mudarVelocidade(0.5),
+          ),
+        ],
+      ),
+    );
   }
 
   @override
@@ -251,28 +394,48 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                 child: CameraPreview(_controladorCamera!),
               ),
             ),
+
+          // Painel do texto + controles do prompter
           Positioned(
             bottom: 100,
             left: 0,
             right: 0,
-            height: 350,
-            child: Container(
-              color: const Color.fromRGBO(0, 0, 0, 0.65),
-              padding: const EdgeInsets.symmetric(horizontal: 25, vertical: 15),
-              child: SingleChildScrollView(
-                controller: _scroll,
-                child: Text(
-                  _controladorTexto.text,
-                  style: TextStyle(
-                    fontSize: _tamanhoFonte,
-                    color: Colors.white,
-                    height: 1.7,
+            height: 400,
+            child: Column(
+              children: [
+                Expanded(
+                  child: Container(
+                    width: double.infinity,
+                    color: const Color.fromRGBO(0, 0, 0, 0.65),
+                    padding: const EdgeInsets.symmetric(
+                        horizontal: 25, vertical: 15),
+                    // Dedo na tela segura o texto; ao soltar, volta a passar
+                    // (se não estiver pausado). Arrastar move o texto à mão.
+                    child: Listener(
+                      onPointerDown: (_) => _tocando = true,
+                      onPointerUp: (_) => _tocando = false,
+                      onPointerCancel: (_) => _tocando = false,
+                      child: SingleChildScrollView(
+                        controller: _scroll,
+                        child: Text(
+                          _controladorTexto.text,
+                          style: TextStyle(
+                            fontSize: _tamanhoFonte,
+                            color: Colors.white,
+                            height: 1.7,
+                          ),
+                          textAlign: TextAlign.center,
+                        ),
+                      ),
+                    ),
                   ),
-                  textAlign: TextAlign.center,
                 ),
-              ),
+                _barraControlesPrompter(),
+              ],
             ),
           ),
+
+          // Controles da gravação (independentes do texto)
           Positioned(
             bottom: 30,
             left: 0,
@@ -302,6 +465,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
               ],
             ),
           ),
+
           if (_gravando)
             Positioned(
               top: 40,
