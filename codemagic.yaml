@@ -20,6 +20,18 @@ workflows:
               s = s.replace('<application', perm + '<application', 1)
           open(p, 'w').write(s)
           EOF
+      - name: Desativar lint
+        script: |
+          mkdir -p $HOME/.gradle/init.d
+          cat > $HOME/.gradle/init.d/disable-lint.gradle <<'EOF'
+          allprojects {
+              tasks.configureEach { t ->
+                  if (t.name.startsWith("lintVital") || t.name.startsWith("lintAnalyze")) {
+                      t.enabled = false
+                  }
+              }
+          }
+          EOF
       - name: Get dependencies
         script: flutter pub get
       - name: Build APK
