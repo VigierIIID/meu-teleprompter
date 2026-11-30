@@ -3,7 +3,7 @@ workflows:
     name: Android Build
     instance_type: standard
     environment:
-      flutter: 3.19.0
+      flutter: 3.24.0
     scripts:
       - flutter pub get
       - flutter build apk --release
