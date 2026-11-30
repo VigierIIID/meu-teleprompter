@@ -2,11 +2,16 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:camera/camera.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:gallery_saver/gallery_saver.dart';
+import 'package:gal/gal.dart';
 
 void main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  final cameras = await availableCameras();
+  List<CameraDescription> cameras = [];
+  try {
+    cameras = await availableCameras();
+  } catch (_) {
+    // Sem câmera disponível: o app abre mesmo assim e mostra erro depois.
+  }
   runApp(MeuApp(cameras: cameras));
 }
 
@@ -38,7 +43,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   bool _gravando = false;
   bool _cameraPronta = false;
   bool _usarCameraFrontal = true;
-  
+
   final TextEditingController _controladorTexto = TextEditingController();
   double _velocidade = 2.0;
   double _tamanhoFonte = 30.0;
@@ -52,64 +57,95 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
     _inicializarCamera();
   }
 
+  void _mostrarMensagem(String texto) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(texto)),
+    );
+  }
+
   Future<void> _inicializarCamera() async {
     try {
-      await [Permission.camera, Permission.microphone].request();
-      
-      final camEscolhida = _usarCameraFrontal
-          ? widget.cameras.firstWhere(
-              (c) => c.lensDirection == CameraLensDirection.front,
-              orElse: () => widget.cameras.first,
-            )
-          : widget.cameras.firstWhere(
-              (c) => c.lensDirection == CameraLensDirection.back,
-              orElse: () => widget.cameras.first,
-            );
+      if (widget.cameras.isEmpty) {
+        _mostrarMensagem('Nenhuma câmera encontrada neste aparelho.');
+        return;
+      }
 
-      _controladorCamera = CameraController(
+      await [Permission.camera, Permission.microphone].request();
+
+      final direcao = _usarCameraFrontal
+          ? CameraLensDirection.front
+          : CameraLensDirection.back;
+
+      final camEscolhida = widget.cameras.firstWhere(
+        (c) => c.lensDirection == direcao,
+        orElse: () => widget.cameras.first,
+      );
+
+      final controlador = CameraController(
         camEscolhida,
         ResolutionPreset.high,
         enableAudio: true,
       );
 
-      await _controladorCamera!.initialize();
+      _controladorCamera = controlador;
+      await controlador.initialize();
+
       if (mounted) setState(() => _cameraPronta = true);
     } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Erro ao iniciar câmera: $e')),
-        );
-      }
+      _mostrarMensagem('Erro ao iniciar câmera: $e');
     }
   }
 
-  void _trocarCamera() {
-    _controladorCamera?.dispose();
-    _inicializarCamera();
+  Future<void> _trocarCamera() async {
+    if (_gravando) {
+      _mostrarMensagem('Pare a gravação antes de trocar de câmera.');
+      return;
+    }
+
+    final antigo = _controladorCamera;
+    setState(() {
+      _cameraPronta = false;
+      _controladorCamera = null;
+      _usarCameraFrontal = !_usarCameraFrontal;
+    });
+    await antigo?.dispose();
+    await _inicializarCamera();
   }
 
   Future<void> _iniciarPararGravacao() async {
-    if (_gravando) {
-      final arquivo = await _controladorCamera!.stopVideoRecording();
-      setState(() => _gravando = false);
-      
-      await GallerySaver.saveVideo(arquivo.path);
-      
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('✅ Vídeo salvo na galeria!')),
-        );
+    final controlador = _controladorCamera;
+    if (controlador == null || !controlador.value.isInitialized) {
+      _mostrarMensagem('A câmera ainda não está pronta.');
+      return;
+    }
+
+    try {
+      if (_gravando) {
+        final arquivo = await controlador.stopVideoRecording();
+        setState(() => _gravando = false);
+
+        final temAcesso = await Gal.hasAccess();
+        if (!temAcesso) {
+          await Gal.requestAccess();
+        }
+        await Gal.putVideo(arquivo.path);
+
+        _mostrarMensagem('✅ Vídeo salvo na galeria!');
+      } else {
+        await controlador.startVideoRecording();
+        setState(() => _gravando = true);
       }
-    } else {
-      await _controladorCamera!.startVideoRecording();
-      setState(() => _gravando = true);
+    } catch (e) {
+      setState(() => _gravando = false);
+      _mostrarMensagem('Erro na gravação: $e');
     }
   }
 
   void _iniciarRolagem() {
     _timerRolagem?.cancel();
     _timerRolagem = Timer.periodic(
-      Duration(milliseconds: (100 ~/ _velocidade).round()),
+      const Duration(milliseconds: 50),
       (_) {
         if (_scroll.hasClients && mounted && _mostrarLeitura) {
           final novaPosicao = _scroll.offset + _velocidade;
@@ -129,9 +165,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
 
   void _iniciarLeitura() {
     if (_controladorTexto.text.trim().isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Digite seu texto primeiro!')),
-      );
+      _mostrarMensagem('Digite seu texto primeiro!');
       return;
     }
     setState(() => _mostrarLeitura = true);
@@ -147,6 +181,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
   void dispose() {
     _timerRolagem?.cancel();
     _controladorCamera?.dispose();
+    _controladorTexto.dispose();
     _scroll.dispose();
     super.dispose();
   }
@@ -170,7 +205,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                 ),
               ),
               const SizedBox(height: 20),
-              
               Text('Velocidade: ${_velocidade.toStringAsFixed(1)}'),
               Slider(
                 value: _velocidade,
@@ -178,7 +212,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                 max: 6.0,
                 onChanged: (v) => setState(() => _velocidade = v),
               ),
-              
               Text('Tamanho da letra: ${_tamanhoFonte.toInt()}'),
               Slider(
                 value: _tamanhoFonte,
@@ -186,9 +219,7 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                 max: 48,
                 onChanged: (v) => setState(() => _tamanhoFonte = v),
               ),
-              
               const SizedBox(height: 20),
-              
               SizedBox(
                 width: double.infinity,
                 child: ElevatedButton(
@@ -211,21 +242,22 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
       backgroundColor: Colors.black,
       body: Stack(
         children: [
-          if (_cameraPronta && _controladorCamera != null)
+          if (_cameraPronta &&
+              _controladorCamera != null &&
+              _controladorCamera!.value.isInitialized)
             Positioned.fill(
               child: Transform.scale(
                 scaleX: _usarCameraFrontal ? -1 : 1,
                 child: CameraPreview(_controladorCamera!),
               ),
             ),
-          
           Positioned(
             bottom: 100,
             left: 0,
             right: 0,
             height: 350,
             child: Container(
-              color: Colors.black.withOpacity(0.65),
+              color: const Color.fromRGBO(0, 0, 0, 0.65),
               padding: const EdgeInsets.symmetric(horizontal: 25, vertical: 15),
               child: SingleChildScrollView(
                 controller: _scroll,
@@ -241,7 +273,6 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
               ),
             ),
           ),
-          
           Positioned(
             bottom: 30,
             left: 0,
@@ -250,10 +281,10 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
               mainAxisAlignment: MainAxisAlignment.spaceEvenly,
               children: [
                 IconButton(
-                  icon: const Icon(Icons.arrow_back, color: Colors.white, size: 32),
-                  onPressed: _pararLeitura,
+                  icon: const Icon(Icons.arrow_back,
+                      color: Colors.white, size: 32),
+                  onPressed: _gravando ? null : _pararLeitura,
                 ),
-                
                 FloatingActionButton(
                   backgroundColor: _gravando ? Colors.red : Colors.white,
                   onPressed: _iniciarPararGravacao,
@@ -263,15 +294,14 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                     size: 30,
                   ),
                 ),
-                
                 IconButton(
-                  icon: const Icon(Icons.flip_camera_ios, color: Colors.white, size: 32),
+                  icon: const Icon(Icons.flip_camera_ios,
+                      color: Colors.white, size: 32),
                   onPressed: _trocarCamera,
                 ),
               ],
             ),
           ),
-          
           if (_gravando)
             Positioned(
               top: 40,
@@ -287,7 +317,8 @@ class _TelaPrincipalState extends State<TelaPrincipal> {
                     ),
                   ),
                   const SizedBox(width: 8),
-                  const Text('Gravando...', style: TextStyle(color: Colors.white)),
+                  const Text('Gravando...',
+                      style: TextStyle(color: Colors.white)),
                 ],
               ),
             ),
