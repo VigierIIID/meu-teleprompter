@@ -1,7 +1,7 @@
 workflows:
   android:
     name: Android Build
-    instance_type: linux_x2
+    instance_type: linux
     environment:
       flutter: 3.24.0
     scripts:
