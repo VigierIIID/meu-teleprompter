@@ -6,6 +6,20 @@ workflows:
     environment:
       flutter: stable
     scripts:
+      - name: Criar projeto Android
+        script: |
+          rm -rf android
+          flutter create --platforms=android --org com.meuteleprompter .
+      - name: Adicionar permissoes
+        script: |
+          python3 - <<'EOF'
+          p = 'android/app/src/main/AndroidManifest.xml'
+          s = open(p).read()
+          perm = '<uses-permission android:name="android.permission.CAMERA"/>\n    <uses-permission android:name="android.permission.RECORD_AUDIO"/>\n    '
+          if 'RECORD_AUDIO' not in s:
+              s = s.replace('<application', perm + '<application', 1)
+          open(p, 'w').write(s)
+          EOF
       - name: Get dependencies
         script: flutter pub get
       - name: Build APK
